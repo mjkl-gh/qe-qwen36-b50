@@ -106,6 +106,23 @@ Stop without starting the derivative if:
 7. Re-enable XMX, SoA and CPU/GPU overlap only after numerical correctness.
    Benchmark short decode, short/medium prefill and long-context separately.
 
+## Image and source strategy
+
+- Compatibility source: the forked QE repository, with this branch pinned as a
+  git submodule in the homelab repository. The gitlink is the source revision;
+  do not float an engine binary by rebuilding the same tag.
+- Qwen4 trial runtime: the existing floating llama.cpp Intel channel
+  `ghcr.io/ggml-org/llama.cpp:server-intel`. The channel already has
+  `qwen4exp`, lazy PLE and adaptive MoE-cache support; its `/props`, `/metrics`
+  and behavior must be recorded for each trial.
+- QE derivative image: not built or selected until a Qwen4 pack can pass the
+  converter, intermediate-logit and smoke gates. Its eventual build workflow
+  should publish a floating homelab channel and record the built git commit in
+  `/props`; do not add an image digest without operator approval.
+- Conversion/download: source weights remain checksum-verified GGUF shards.
+  A future Qwen4 QE conversion Job must write a new `qwen4-qe/` directory,
+  never `qe-work`, and must fail if the input architecture is not `qwen4exp`.
+
 ## Acceptance evidence
 
 Do not declare parity from a load or arithmetic response alone. Required:
