@@ -24,6 +24,7 @@ struct GTensor {
 struct GGUF {
     std::vector<GTensor> tensors;
     std::unordered_map<std::string, size_t> idx;
+    std::string architecture;
     uint8_t * base = nullptr;
     size_t size = 0;
 
@@ -56,6 +57,7 @@ struct GGUF {
             const std::string key = str();
             const uint32_t t = u32();
             if (key == "general.alignment" && t == 4) { alignment = u32(); continue; }
+            if (key == "general.architecture" && t == 8) { architecture = str(); continue; }
             skip(t);
         }
         for (uint64_t i = 0; i < n_t; ++i) {

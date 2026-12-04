@@ -1,5 +1,18 @@
 # qe — Qwen3.6-35B-A3B inference engine for Intel Arc Pro B50
 
+## Homelab fork
+
+This repository is the upstream QE source at
+`a7d667060fc5053a3b094b1169dca450048dc792`, forked at
+[mjkl-gh/qe-qwen36-b50](https://github.com/mjkl-gh/qe-qwen36-b50) for the
+homelab's six-vCPU, 48 GiB Intel Arc Pro B50 deployment.
+
+QE is still Qwen3.6-specific. The Qwen4 port is gated and tracked in
+[HOMELAB-QWEN4-PORT.md](HOMELAB-QWEN4-PORT.md). Qwen4 must not be converted or
+loaded by this engine merely by changing command-line arguments: its sparse
+attention, hyper-connections, PLE/Engram table and MTP hidden state are
+different model graphs.
+
 A purpose-built SYCL + AVX2 inference engine and OpenAI-compatible server for **Qwen3.6-35B-A3B** (qwen35moe: 30 Gated DeltaNet + 10 full-attention layers, 256-expert MoE, MTP head), tuned for one machine:
 
 - Proxmox VM: Intel Arc Pro B50 16 GB (PCIe passthrough), Xeon D-1581 (16 vCPU), 66 GB RAM, Ubuntu 26.04

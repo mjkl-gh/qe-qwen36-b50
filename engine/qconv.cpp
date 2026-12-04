@@ -155,6 +155,12 @@ int main(int argc, char ** argv) {
     if (mtp) { ++argv; --argc; }
     const int nthr = argc > 3 ? atoi(argv[3]) : 16;
     GGUF g(argv[1]);
+    if (g.architecture != "qwen35moe") {
+        throw std::runtime_error(
+            "unsupported GGUF architecture '" + g.architecture +
+            "': this converter emits QE36PK01 packs and supports only qwen35moe; "
+            "see HOMELAB-QWEN4-PORT.md before changing the pack or engine");
+    }
     Writer w(argv[2]);
     // dense format overrides: QE_DN (delta-net qkv/z/out), QE_ATT (attention q/k/v/o), QE_SH (shared expert), QE_LM (lm head)
     auto fmt_env = [](const char * name, Fmt def) {
