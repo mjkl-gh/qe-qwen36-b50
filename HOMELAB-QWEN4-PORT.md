@@ -106,6 +106,124 @@ Stop without starting the derivative if:
 7. Re-enable XMX, SoA and CPU/GPU overlap only after numerical correctness.
    Benchmark short decode, short/medium prefill and long-context separately.
 
+## Concrete QE patch map
+
+The following is the minimum unit boundary for a reviewable port. It is not a
+claim that changing tensor names alone produces a working graph.
+
+### `pack.h`
+
+- Introduce a `QE4PK01` header and a versioned model descriptor:
+  `embedding_length`, `block_count`, `expert_count`, `expert_used_count`,
+  `expert_ffn`, `shared_ffn`, Gated DeltaNet dimensions, full-attention
+  dimensions, recurrent-layer mask, HC count/rank, indexer dimensions/top-k,
+  QSA compression ratio, PLE layer/ranges/hash constants and MTP presence.
+- Keep Qwen3.6's `QE36PK01` reader intact so one installed QE binary cannot
+  silently reinterpret an old production pack.
+- Remove the assumption that all model inputs are packed. The PLE table stays
+  as a separate sidecar/shard indexed by `per_layer_token_embd.weight`.
+
+### `qconv.cpp`
+
+Weights that are shape-compatible after validation:
+
+- 40 × routed `ffn_gate_exps.weight`, `ffn_up_exps.weight` and
+  `ffn_down_exps.weight`: convert expert-major with the existing IQ4_NL SoA
+  layout after checking `[256, 512, 2048]`.
+- router, shared gate and shared expert weights: reuse the existing packing
+  kernels after shape checks.
+- recurrent Q/K/V, gate, convolution, decay, alpha/beta, norm and output:
+  accept either merged `attn_qkv_gate.weight` or the separate QKV/gate
+  tensors, then write separate QE4 entries. QE's current Gated DeltaNet output
+  gate must be changed from the Qwen3.6 operation to the Qwen4 graph after
+  comparison.
+- full-attention Q/K/V and output: existing row packing and quantizers are
+  candidates, but the attention consumer is replaced.
+
+New pack entries:
+
+- final HC mixer: `output_hc_norm.weight`, `output_hc_down.weight`,
+  `output_hc_up.weight`;
+- per layer HC:
+  `blk.N.hc_attn_norm.weight`, `hc_attn_up.weight`,
+  `hc_attn_down_inject.weight` (or down + injection separately) and the same
+  five-entry FFN group;
+- QSA indexer: `indexer_q_proj`, `indexer_k_proj`, `indexer_q_norm` and
+  `indexer_k_norm`;
+- PLE module: `ple_key`, `ple_value`, grouped key/query/convolution norms and
+  `ple_conv1d`; and
+- MTP: existing embed/norm/projection names plus
+  `nextn.hc_head_norm`, `nextn.hc_head_down` and
+  `nextn.hc_head_up`.
+
+`qconv` must reject missing, duplicate or unexpected rank/shape values before
+allocating the expert output blob. The 11.5 GiB PLE tensor is copied by
+reference from its shard, not quantized into or uploaded with the QE4 pack.
+
+### `qe.cpp`
+
+Graph and state changes:
+
+1. Replace `X` as the residual with
+   `[token, 4, 2048]` HC streams. `build_hc_mix` selects and norm-mixes these
+   streams, then `build_hc_combine` adds the block output with a per-stream
+   sigmoid-scatter weight. This affects attention, MoE and final output, not
+   merely initialization.
+2. Keep DeltaNet's recurrent state per slot, but change the output gate and
+   verify a checkpoint/rollback against the stock Qwen4 graph.
+3. Add a PLE recurrent-cache history for the n-gram input and a host-side hash
+   row gather. A gather returns `(ngram_size - 1) * heads_per_ngram` rows per
+   token. Gate/value/conv operations then inject into the four-stream residual
+   at the metadata-selected layer.
+4. Add a QSA index cache:
+   - raw 128-wide index key per QSA token;
+   - compressed pool key grouped by the model's compression ratio;
+   - 4-head index query;
+   - top pooled blocks plus the uncapped tail; and
+   - selected ordinary K/V pages passed to the attention kernel.
+5. Keep QE's ordinary int8 K/V cache, but separate its allocation from the
+   index and pool caches. The current single `BT` page table is insufficient
+   because cache invalidation and prefix reuse now span three structures.
+6. Change MTP hidden state from 2,048 to 8,192 values per slot/position and
+   make rollback snapshot both HC residual and recurrent/QSA state. The first
+   validation remains depth zero; depths one and two are experiments.
+
+The reusable surface is therefore the SoA quant/dequant code, AVX2/SYCL expert
+workers, expert arena and CRF policy—not the current forward loop, attention
+cache or MTP code.
+
+### `run-qe.sh` and Kubernetes
+
+- Keep Qwen3.6's production arguments unchanged in `qwen.yaml`.
+- A future Qwen4 derivative gets its own pack directory, profile and command;
+  it must not consume or write `/models/qe-work`.
+- Initial state remains MTP off. The QE4 process should report separate
+  counters for PLE page reads, expert hits/misses, QSA index work, accepted
+  drafts and verification tokens.
+- CPU workers start at 4, with 3 and 5 tested separately.
+- Expert residency is budgeted in MiB from an explicit VRAM target after dense
+  weights/KV/index/PLE/MTP workspace, not set to a copied expert count.
+
+## Numerical validation ladder
+
+Use the stock `qwen4exp` llama.cpp service as the target reference:
+
+1. PLE hashing: compare row indices for fixed token sequences, including BOS,
+   EOS, repeated and image-placeholder token IDs.
+2. Each recurrent layer: compare pre-attention mixed input, post-DeltaNet
+   output, MoE output and HC residual; first logits may differ while an earlier
+   tensor still matches.
+3. Each QSA layer: compare index Q/K, compressed pool K, selected block IDs,
+   ordinary attention output and HC residual.
+4. End-to-end deterministic decode: top-1 token and logit agreement over a
+   fixed short corpus, then KL/top-1 over representative text.
+5. MTP: compare draft logits and verifier acceptance on the same seed; only
+   enable a depth when token equivalence is preserved and end-to-end speed
+   improves.
+
+Stop a stage rather than offsetting a later mismatch when any earlier stage
+does not match.
+
 ## Image and source strategy
 
 - Compatibility source: the forked QE repository, with this branch pinned as a
